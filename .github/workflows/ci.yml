@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Project checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check subtitle generation with offline services
+        run: |
+          python3 - <<'PY'
+          import sys
+          from unittest.mock import MagicMock, Mock, mock_open, patch
+
+          # Exercise the real handler with two simulated speech segments.
+          modules = ("flask", "requests", "moviepy", "moviepy.editor", "google", "google.cloud")
+          sys.modules.update({name: MagicMock() for name in modules})
+          flask = sys.modules["flask"]
+          flask.Flask.return_value.route.return_value = lambda handler: handler
+          import app
+
+          app.requests.get.return_value.content = b"video"
+          app.mp.VideoFileClip.return_value.duration = 5
+          speech = app.speech.SpeechClient.return_value
+          speech.recognize.return_value.results = [
+              Mock(alternatives=[Mock(transcript=word)]) for word in ("今日は", "晴れ")
+          ]
+          translate = app.translate.Client.return_value.translate
+          translate.return_value = {"translatedText": "오늘은 맑음"}
+
+          with patch("io.open", mock_open(read_data=b"audio")):
+              app.stream()
+
+          translate.assert_called_once_with("今日は 晴れ", target_language="ko")
+          assert app.mp.TextClip.call_args.args[0] == "오늘은 맑음"
+          positioned = app.mp.TextClip.return_value.set_position.return_value
+          positioned.set_duration.assert_called_once_with(5)
+          PY
